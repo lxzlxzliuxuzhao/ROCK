@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import shlex
 import uuid
 from abc import ABC, abstractmethod
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, NewType
 
-from rock.actions import CreateBashSessionRequest
+from rock.actions import BashAction, CreateBashSessionRequest
 from rock.logger import init_logger
 from rock.sdk.sandbox.utils import arun_with_retry, with_time_logging
 
@@ -16,6 +20,8 @@ if TYPE_CHECKING:
 logger = init_logger(__name__)
 
 RuntimeEnvId = NewType("RuntimeEnvId", str)
+_DEFAULT_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+_RUNTIME_CACHE_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 
 
 class RuntimeEnv(ABC):
@@ -73,6 +79,7 @@ class RuntimeEnv(ABC):
         runtime_env_config: RuntimeEnvConfig,
     ) -> None:
         self._sandbox = sandbox
+        self._runtime_env_config = runtime_env_config
 
         # Extract values from config
         self._version = runtime_env_config.version
@@ -81,6 +88,9 @@ class RuntimeEnv(ABC):
         self._custom_install_cmd = runtime_env_config.custom_install_cmd
         self._extra_symlink_dir = runtime_env_config.extra_symlink_dir
         self._extra_symlink_executables = runtime_env_config.extra_symlink_executables
+        self._cache_enabled = runtime_env_config.cache_enabled
+        self._cache_root = runtime_env_config.cache_root.rstrip("/")
+        self._force_rebuild = runtime_env_config.force_rebuild
 
         # Unique ID for this runtime env instance
 
@@ -89,6 +99,8 @@ class RuntimeEnv(ABC):
         version_str = self._version or "default"  # avoid version is ""
         self._workdir = f"/tmp/rock-runtime-envs/{runtime_env_config.type}/{version_str}/{self._runtime_env_id}"
         self._session = f"runtime-env-{runtime_env_config.type}-{version_str}-{self._runtime_env_id}"
+        self._cache_key = self._build_cache_key()
+        self._cache_dir = f"{self._cache_root}/{runtime_env_config.type}/{version_str}/{self._cache_key}"
 
         # State flag
         self._initialized: bool = False
@@ -128,13 +140,22 @@ class RuntimeEnv(ABC):
         await self._ensure_session()
         await self._ensure_workdir()
 
-        # Install runtime and then do additional initialization
-        await self._install_runtime()
-        await self._post_init()
+        restored_from_cache = False
+        cache_lock = self._get_cache_lock()
+        async with cache_lock:
+            restored_from_cache = await self._restore_from_cache()
+            if not restored_from_cache:
+                # Install runtime and then do additional initialization
+                await self._install_runtime()
+                await self._post_init()
 
-        # Execute custom install command after _post_init
-        if self._custom_install_cmd:
-            await self._do_custom_install()
+                # Execute custom install command after _post_init
+                if self._custom_install_cmd:
+                    await self._do_custom_install()
+
+                await self._save_to_cache()
+        if restored_from_cache:
+            await self._post_restore()
 
         # Create symlinks for executables
         await self._create_sys_path_links()
@@ -180,6 +201,28 @@ class RuntimeEnv(ABC):
             wrapped = f"export PATH=$PATH:{shlex.quote(self.bin_dir)} && {cmd}"
         return f"bash -c {shlex.quote(wrapped)}"
 
+    def _build_session_env(self) -> dict[str, str]:
+        """Build session env so runtime binaries are available by default."""
+        env = dict(self._env or {})
+        base_path = env.get("PATH") or _DEFAULT_SYSTEM_PATH
+        env["PATH"] = f"{self.bin_dir}:{base_path}"
+        return env
+
+    def _cache_identity_payload(self) -> dict:
+        payload = self._runtime_env_config.model_dump(mode="json", exclude_none=False)
+        payload.pop("cache_enabled", None)
+        payload.pop("cache_root", None)
+        payload.pop("force_rebuild", None)
+        return payload
+
+    def _build_cache_key(self) -> str:
+        payload = json.dumps(self._cache_identity_payload(), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+    def _get_cache_lock(self) -> asyncio.Lock:
+        sandbox_key = self._sandbox.sandbox_id or "local"
+        return _RUNTIME_CACHE_LOCKS.setdefault((sandbox_key, self._cache_dir), asyncio.Lock())
+
     async def _ensure_session(self) -> None:
         """Ensure runtime env session exists. Safe to call multiple times."""
         if self._session_ready:
@@ -189,7 +232,7 @@ class RuntimeEnv(ABC):
             CreateBashSessionRequest(
                 session=self._session,
                 env_enable=True,
-                env=self._env,
+                env=self._build_session_env(),
             )
         )
         self._session_ready = True
@@ -202,6 +245,57 @@ class RuntimeEnv(ABC):
         )
         if result.exit_code != 0:
             raise RuntimeError(f"Failed to create workdir: {self._workdir}, exit_code: {result.exit_code}")
+
+    async def _path_exists(self, path: str) -> bool:
+        result = await self._sandbox.run_in_session(
+            BashAction(
+                session=self._session,
+                command=f"test -d {shlex.quote(path)}",
+                check="silent",
+            )
+        )
+        return result.exit_code == 0
+
+    async def _restore_from_cache(self) -> bool:
+        if not self._cache_enabled or self._force_rebuild:
+            return False
+        if not await self._path_exists(self._cache_dir):
+            return False
+
+        logger.info(f"[{self._sandbox.sandbox_id}] Restoring runtime env cache from {self._cache_dir}")
+        copy_cmd = (
+            f"mkdir -p {shlex.quote(self._workdir)} && "
+            f"cp -a {shlex.quote(f'{self._cache_dir}/.')} {shlex.quote(self._workdir)}"
+        )
+        result = await self._sandbox.arun(
+            cmd=copy_cmd,
+            session=self._session,
+        )
+        if result.exit_code != 0:
+            raise RuntimeError(f"Failed to restore runtime env cache {self._cache_dir}: {result.output}")
+        return True
+
+    async def _save_to_cache(self) -> None:
+        if not self._cache_enabled:
+            return
+
+        logger.info(f"[{self._sandbox.sandbox_id}] Saving runtime env cache to {self._cache_dir}")
+        tmp_cache_dir = f"{self._cache_dir}.tmp-{self._runtime_env_id}"
+        cache_parent = str(PurePosixPath(self._cache_dir).parent)
+        save_cmd = (
+            f"mkdir -p {shlex.quote(cache_parent)} && "
+            f"rm -rf {shlex.quote(tmp_cache_dir)} && "
+            f"mkdir -p {shlex.quote(tmp_cache_dir)} && "
+            f"cp -a {shlex.quote(f'{self._workdir}/.')} {shlex.quote(tmp_cache_dir)} && "
+            f"rm -rf {shlex.quote(self._cache_dir)} && "
+            f"mv {shlex.quote(tmp_cache_dir)} {shlex.quote(self._cache_dir)}"
+        )
+        result = await self._sandbox.arun(
+            cmd=save_cmd,
+            session=self._session,
+        )
+        if result.exit_code != 0:
+            raise RuntimeError(f"Failed to save runtime env cache {self._cache_dir}: {result.output}")
 
     @abstractmethod
     def _get_install_cmd(self) -> str:
@@ -225,6 +319,10 @@ class RuntimeEnv(ABC):
 
     async def _post_init(self) -> None:
         """Additional initialization after runtime installation. Override in subclasses."""
+        pass
+
+    async def _post_restore(self) -> None:
+        """Additional initialization after restoring a cached runtime workdir."""
         pass
 
     @with_time_logging("Running custom install")

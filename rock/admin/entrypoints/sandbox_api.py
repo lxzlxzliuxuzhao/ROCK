@@ -26,9 +26,65 @@ from rock.admin.proto.request import (
 )
 from rock.admin.proto.response import SandboxStartResponse
 from rock.common.constants import CPU_PREEMPT_SWITCH, GET_STATUS_SWITCH, KATA_RUNTIME_SWITCH, SUPPORT_KATA_SWITCH
-from rock.deployments.config import DockerDeploymentConfig
+from rock.deployments.config import (
+    DockerDeploymentConfig,
+    DeploymentConfig,
+    LocalDeploymentConfig,
+    RayDeploymentConfig,
+    RemoteDeploymentConfig,
+    MiniSandboxDeploymentConfig,
+)
 from rock.sandbox.sandbox_manager import SandboxManager
 from rock.utils import handle_exceptions
+
+
+def _structured_config_from_request(request: SandboxStartRequest) -> dict[str, Any]:
+    """Merge common request fields into structured deployment configs.
+
+    Minisandbox/remote requests still carry resource and lifecycle fields at the
+    top level, while backend configs expect them on the deployment config itself.
+    """
+    config_dict = request.model_dump(
+        exclude={
+            "deployment_config",
+            "sandbox_id",
+            "type",
+            "pull",
+            "registry_username",
+            "registry_password",
+            "use_kata_runtime",
+        }
+    )
+    config_dict.update(request.deployment_config)
+    if request.sandbox_id:
+        config_dict["container_name"] = request.sandbox_id
+    return config_dict
+
+
+def deployment_config_from_request(request: SandboxStartRequest) -> DeploymentConfig:
+    """Create deployment config from SandboxStartRequest based on type discriminator.
+
+    Args:
+        request: The sandbox start request from API
+
+    Returns:
+        The properly typed DeploymentConfig instance
+    """
+    # For backward compatibility, default to docker when no type is given
+    if request.type == "docker":
+        return DockerDeploymentConfig.from_request(request)
+    elif request.type == "ray":
+        return RayDeploymentConfig.from_request(request)
+    elif request.type == "minisandbox":
+        return MiniSandboxDeploymentConfig(**_structured_config_from_request(request))
+    elif request.type == "remote":
+        return RemoteDeploymentConfig(**_structured_config_from_request(request))
+    elif request.type == "local":
+        return LocalDeploymentConfig()
+    else:
+        # Unknown type, fall back to docker for backward compatibility
+        return DockerDeploymentConfig.from_request(request)
+
 
 sandbox_router = APIRouter()
 sandbox_manager: SandboxManager
@@ -69,9 +125,10 @@ async def _apply_cpu_preempt_switch(config: DockerDeploymentConfig) -> None:
 @sandbox_router.post("/start")
 @handle_exceptions(error_message="start sandbox failed")
 async def start(request: SandboxStartRequest) -> RockResponse[SandboxStartResponse]:
-    config = DockerDeploymentConfig.from_request(request)
-    await _apply_kata_runtime_switch(config)
-    await _apply_cpu_preempt_switch(config)
+    config = deployment_config_from_request(request)
+    if isinstance(config, DockerDeploymentConfig):
+        await _apply_kata_runtime_switch(config)
+        await _apply_cpu_preempt_switch(config)
     sandbox_start_response = await sandbox_manager.start(config)
     return RockResponse(result=sandbox_start_response)
 
@@ -82,9 +139,10 @@ async def start_async(
     request: SandboxStartRequest,
     headers: Annotated[StartHeaders, Depends()],
 ) -> RockResponse[SandboxStartResponse]:
-    config = DockerDeploymentConfig.from_request(request)
-    await _apply_kata_runtime_switch(config)
-    await _apply_cpu_preempt_switch(config)
+    config = deployment_config_from_request(request)
+    if isinstance(config, DockerDeploymentConfig):
+        await _apply_kata_runtime_switch(config)
+        await _apply_cpu_preempt_switch(config)
     sandbox_start_response = await sandbox_manager.start_async(
         config,
         user_info=headers.user_info,

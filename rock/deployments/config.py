@@ -7,11 +7,10 @@ provides settings specific to its deployment environment.
 """
 
 from abc import abstractmethod
-from typing import Literal
+from typing import Literal, Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from rock.admin.proto.request import SandboxStartRequest
 from rock.config import RuntimeConfig
 from rock.deployments.abstract import AbstractDeployment
 from rock.utils import REQUEST_TIMEOUT_SECONDS
@@ -168,9 +167,9 @@ class DockerDeploymentConfig(DeploymentConfig):
         return self.auto_clear_time_minutes
 
     @classmethod
-    def from_request(cls, request: SandboxStartRequest) -> DeploymentConfig:
+    def from_request(cls, request: "SandboxStartRequest") -> DeploymentConfig:
         """Create DockerDeploymentConfig from SandboxStartRequest"""
-        return cls(**request.model_dump(exclude={"sandbox_id"}), container_name=request.sandbox_id)
+        return cls(**request.model_dump(exclude={"sandbox_id", "type", "deployment_config"}), container_name=request.sandbox_id)
 
 
 class RayDeploymentConfig(DockerDeploymentConfig):
@@ -196,6 +195,27 @@ class RemoteDeploymentConfig(DeploymentConfig):
     to connect to any running rocklet server instance.
     """
 
+    image: str = ""
+    """Logical image name retained for metadata/reporting."""
+
+    image_os: str = "linux"
+    """Logical operating system retained for metadata/reporting."""
+
+    memory: str = "8g"
+    """Requested memory used for actor resource reservation and validation."""
+
+    cpus: float = 2
+    """Requested CPUs used for actor resource reservation and validation."""
+
+    limit_cpus: float | None = None
+    """Optional hard CPU limit retained for API compatibility."""
+
+    container_name: str | None = None
+    """Logical sandbox identifier used by the async sandbox lifecycle."""
+
+    auto_clear_time_minutes: int = 30
+    """Automatic cleanup time in minutes used by sandbox metadata/TTL logic."""
+
     host: str = "http://127.0.0.1"
     """Remote server host URL or IP address."""
 
@@ -208,10 +228,151 @@ class RemoteDeploymentConfig(DeploymentConfig):
     type: Literal["remote"] = "remote"
     """Deployment type discriminator for serialization/deserialization and CLI parsing. Should not be modified."""
 
+    @property
+    def auto_clear_time(self) -> int:
+        return self.auto_clear_time_minutes
+
     def get_deployment(self) -> AbstractDeployment:
         from rock.deployments.remote import RemoteDeployment
 
         return RemoteDeployment.from_config(self)
+
+
+class MiniSandboxDeploymentConfig(DeploymentConfig):
+    """Configuration for MiniSandbox-based deployment without containers.
+
+    This deployment type uses Linux namespaces, chroot, and bind mounts
+    to create isolated environments similar to SWE-MiniSandbox.
+
+    This is ideal for high-throughput RL training where container overhead
+    is unacceptable, especially for SWE-bench style tasks.
+    """
+
+    image: str = ""
+    """Logical image name retained for metadata/reporting."""
+
+    image_os: str = "linux"
+    """Logical operating system retained for metadata/reporting."""
+
+    memory: str = "8g"
+    """Requested memory used for actor resource reservation and validation."""
+
+    cpus: float = 2
+    """Requested CPUs used for actor resource reservation and validation."""
+
+    limit_cpus: float | None = None
+    """Optional hard CPU limit retained for API compatibility."""
+
+    container_name: str | None = None
+    """Logical sandbox identifier used by the async sandbox lifecycle."""
+
+    auto_clear_time_minutes: int = 30
+    """Automatic cleanup time in minutes used by sandbox metadata/TTL logic."""
+
+    # Base paths
+    root_base: str = "/sandbox"
+    """Base directory for all sandboxes."""
+
+    root_dir: str | None = None
+    """Specific directory for this sandbox instance (auto-generated if None)."""
+
+    git_base_path: str = "/sandbox/git"
+    """Path for caching git repositories."""
+
+    conda_env: str = "/miniconda3"
+    """Path to conda installation."""
+
+    shared_venv: str = "/sandbox/shared_venv"
+    """Path to shared virtual environments for caching."""
+
+    # Data configuration
+    data_type: Literal["swebench", "swesmith", "custom"] = "swebench"
+    """Type of dataset being used."""
+
+    ds: dict[str, Any] = Field(default_factory=dict)
+    """Dataset item containing repo, commit, etc."""
+
+    # Build configuration
+    force_rebuild: bool = False
+    """Whether to force rebuild the environment."""
+
+    eval_timeout: int = 300
+    """Timeout for evaluation in seconds."""
+
+    cache_git: bool = True
+    """Whether to cache git repositories."""
+
+    delete_after_create: bool = False
+    """Whether to delete sandbox after creation (for storage saving)."""
+
+    # Tool configuration
+    tool_path: str = "/tools"
+    """Path to tools directory."""
+
+    bundles: list[dict[str, Any]] = Field(default_factory=list)
+    """List of tool bundles to include."""
+
+    needed_packages: list[str] = Field(default_factory=list)
+    """Additional packages to install."""
+
+    python_version: str = "3.10"
+    """Default Python version for venv."""
+
+    cmd_list: list[str] = Field(default_factory=list)
+    """List of setup commands to run after sandbox creation."""
+
+    # Mount configuration
+    mount_points: list[tuple[str, str, str]] = Field(default_factory=list)
+    """Custom mount points: [(source, permission, target), ...]"""
+
+    write_permit_paths: list[tuple[str, str]] = Field(default_factory=list)
+    """Paths with write permission: [(source, target), ...]"""
+
+    # Type discriminator
+    type: Literal["minisandbox"] = "minisandbox"
+    """Deployment type discriminator."""
+
+    model_config = ConfigDict(extra="allow")
+
+    @field_validator("python_version", mode="before")
+    @classmethod
+    def normalize_python_version(cls, value: Any) -> str:
+        return str(value)
+
+    @model_validator(mode="before")
+    def normalize_root_relative_paths(cls, data: dict) -> dict:
+        """Keep internal cache paths under the caller-selected root_base by default."""
+        if not isinstance(data, dict):
+            return data
+
+        root_base = data.get("root_base")
+        if not root_base:
+            return data
+
+        if data.get("git_base_path") in (None, "/sandbox/git"):
+            data["git_base_path"] = f"{root_base.rstrip('/')}/git"
+        if data.get("shared_venv") in (None, "/sandbox/shared_venv"):
+            data["shared_venv"] = f"{root_base.rstrip('/')}/shared_venv"
+        return data
+
+    @property
+    def auto_clear_time(self) -> int:
+        return self.auto_clear_time_minutes
+
+    def get_deployment(self) -> AbstractDeployment:
+        """Create and return the MiniSandbox deployment instance."""
+        from rock.deployments.minisandbox_deployment import MiniSandboxDeployment
+        return MiniSandboxDeployment.from_config(self)
+
+
+# Union type for all deployment configs
+DeploymentConfigUnion = (
+    LocalDeploymentConfig
+    | DockerDeploymentConfig
+    | RayDeploymentConfig
+    | RemoteDeploymentConfig
+    | MiniSandboxDeploymentConfig
+)
 
 
 def get_deployment(config: DeploymentConfig) -> AbstractDeployment:

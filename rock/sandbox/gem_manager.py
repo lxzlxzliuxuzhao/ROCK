@@ -15,7 +15,7 @@ from rock.actions import (
 from rock.admin.core.ray_service import RayService
 from rock.admin.proto.response import SandboxStartResponse, SandboxStatusResponse
 from rock.config import RockConfig
-from rock.deployments.config import DockerDeploymentConfig
+from rock.deployments.config import DockerDeploymentConfig, MiniSandboxDeploymentConfig
 from rock.sandbox.sandbox_actor import SandboxActor
 from rock.sandbox.sandbox_manager import SandboxManager
 from rock.utils.providers import RedisProvider
@@ -34,7 +34,13 @@ class GemManager(SandboxManager):
         super().__init__(rock_config, redis_provider, ray_namespace, ray_service, enable_runtime_auto_clear, operator)
 
     async def env_make(self, env_id: str) -> EnvMakeResponse:
-        config = DockerDeploymentConfig(image=env_vars.ROCK_ENVHUB_DEFAULT_DOCKER_IMAGE)
+        if env_vars.ROCK_GEM_DEPLOYMENT_TYPE == "minisandbox":
+            config = MiniSandboxDeploymentConfig(
+                data_type="custom",
+                root_base=env_vars.ROCK_MINISANDBOX_ROOT_BASE,
+            )
+        else:
+            config = DockerDeploymentConfig(image=env_vars.ROCK_ENVHUB_DEFAULT_DOCKER_IMAGE)
         sandbox_start_response: SandboxStartResponse = await self.start_async(config=config)
 
         async def wait_until_alive(sandbox_id: str, interval: float = 1.0):

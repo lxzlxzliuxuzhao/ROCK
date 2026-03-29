@@ -106,6 +106,12 @@ class PythonRuntimeEnv(RuntimeEnv):
         if self._pip:
             await self._install_pip()
 
+    @override
+    async def _post_restore(self) -> None:
+        await self._validate_python()
+        if self._pip_index_url:
+            await self._configure_pip()
+
     async def _validate_python(self) -> None:
         """Validate Python executable exists."""
         return await self.run("test -x python")

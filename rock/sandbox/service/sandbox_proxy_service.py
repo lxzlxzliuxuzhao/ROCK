@@ -64,6 +64,10 @@ class SandboxProxyService:
         logger.info(f"proxy config: {self.proxy_config}")
         # Initialize httpx client with configuration
         self._httpx_client = httpx.AsyncClient(
+            # Sandbox-internal hops should not inherit host proxy settings.
+            # Otherwise loopback targets such as 127.0.1.1 can be sent to an
+            # external proxy when NO_PROXY only covers 127.0.0.1.
+            trust_env=False,
             timeout=self.proxy_config.timeout,
             limits=httpx.Limits(
                 max_connections=self.proxy_config.max_connections,

@@ -8,6 +8,12 @@ from rock.sandbox.sandbox_manager import SandboxManager
 from rock.sandbox.service.sandbox_proxy_service import SandboxProxyService
 from tests.unit.conftest import check_sandbox_status_until_alive
 
+
+@pytest.mark.asyncio
+async def test_proxy_service_disables_env_proxy(sandbox_proxy_service: SandboxProxyService):
+    assert getattr(sandbox_proxy_service._httpx_client, "_trust_env") is False
+
+
 @pytest.mark.need_docker
 @pytest.mark.need_ray
 @pytest.mark.asyncio

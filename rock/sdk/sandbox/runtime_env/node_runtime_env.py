@@ -89,6 +89,12 @@ class NodeRuntimeEnv(RuntimeEnv):
         if self._npm_registry:
             await self._configure_npm_registry()
 
+    @override
+    async def _post_restore(self) -> None:
+        await self._validate_node()
+        if self._npm_registry:
+            await self._configure_npm_registry()
+
     async def _validate_node(self) -> None:
         """Validate Node executable exists."""
         return await self.run(cmd="test -x node")

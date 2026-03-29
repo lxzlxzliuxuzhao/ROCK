@@ -1,5 +1,9 @@
+import base64
 import asyncio
 import time
+import uuid
+from pathlib import PurePosixPath
+import shlex
 
 from fastapi import UploadFile
 
@@ -29,6 +33,8 @@ from rock.admin.proto.request import SandboxWriteFileRequest as WriteFileRequest
 from rock.admin.proto.response import SandboxStartResponse, SandboxStatusResponse
 from rock.config import RockConfig, RuntimeConfig
 from rock.deployments.config import DeploymentConfig, DockerDeploymentConfig
+from rock.deployments.constants import Port
+from rock.deployments.status import ServiceStatus
 from rock.logger import init_logger
 from rock.rocklet import __version__ as swe_version
 from rock.sandbox import __version__ as gateway_version
@@ -97,7 +103,8 @@ class SandboxManager(BaseManager):
     async def _build_sandbox_info_metadata(
         self, sandbox_info: SandboxInfo, user_info: UserInfo, cluster_info: ClusterInfo
     ) -> None:
-        sandbox_info["memory"] = convert_to_gb(sandbox_info.get("memory"))
+        if memory := sandbox_info.get("memory"):
+            sandbox_info["memory"] = convert_to_gb(memory)
         sandbox_info["user_id"] = user_info.get("user_id", "default")
         sandbox_info["experiment_id"] = user_info.get("experiment_id", "default")
         sandbox_info["namespace"] = user_info.get("namespace", "default")
@@ -272,28 +279,99 @@ class SandboxManager(BaseManager):
         """
         return await self.get_status(sandbox_id)
 
+    async def _get_sandbox_actor(self, sandbox_id: str) -> SandboxActor:
+        actor_name = self.deployment_manager.get_actor_name(sandbox_id)
+        sandbox_actor = await self._ray_service.async_ray_get_actor(actor_name, self._ray_namespace)
+        if sandbox_actor is None:
+            raise Exception(f"sandbox {sandbox_id} not found")
+        return sandbox_actor
+
+    async def _supports_proxy_transport(self, sandbox_actor: SandboxActor) -> bool:
+        service_status: ServiceStatus = await self._ray_service.async_ray_get(sandbox_actor.get_status.remote())
+        return Port.PROXY in service_status.get_port_mapping()
+
     async def create_session(self, request: CreateSessionRequest) -> CreateBashSessionResponse:
+        sandbox_actor = await self._get_sandbox_actor(request.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(request.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.create_session.remote(request))
         return await self._proxy_service.create_session(request)
 
     @monitor_sandbox_operation()
     async def run_in_session(self, action: Action) -> BashObservation:
+        sandbox_actor = await self._get_sandbox_actor(action.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(action.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.run_in_session.remote(action))
         return await self._proxy_service.run_in_session(action)
 
     async def close_session(self, request: CloseBashSessionRequest) -> CloseBashSessionResponse:
+        sandbox_actor = await self._get_sandbox_actor(request.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(request.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.close_session.remote(request))
         return await self._proxy_service.close_session(request)
 
     async def execute(self, command: Command) -> CommandResponse:
+        sandbox_actor = await self._get_sandbox_actor(command.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(command.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.execute.remote(command))
         return await self._proxy_service.execute(command)
 
     async def read_file(self, request: ReadFileRequest) -> ReadFileResponse:
+        sandbox_actor = await self._get_sandbox_actor(request.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(request.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.read_file.remote(request))
         return await self._proxy_service.read_file(request)
 
     @monitor_sandbox_operation()
     async def write_file(self, request: WriteFileRequest) -> WriteFileResponse:
+        sandbox_actor = await self._get_sandbox_actor(request.sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(request.sandbox_id)
+            return await self._ray_service.async_ray_get(sandbox_actor.write_file.remote(request))
         return await self._proxy_service.write_file(request)
 
     @monitor_sandbox_operation()
     async def upload(self, file: UploadFile, target_path: str, sandbox_id: str) -> UploadResponse:
+        sandbox_actor = await self._get_sandbox_actor(sandbox_id)
+        if not await self._supports_proxy_transport(sandbox_actor):
+            await self._update_expire_time(sandbox_id)
+            payload = await file.read()
+            upload_name = file.filename or f"upload-{uuid.uuid4().hex}"
+            upload_tmp_path = f"/tmp/.rock-upload-{uuid.uuid4().hex}.b64"
+            upload_parent = str(PurePosixPath(target_path).parent) or "."
+
+            write_response: WriteFileResponse = await self._ray_service.async_ray_get(
+                sandbox_actor.write_file.remote(
+                    WriteFileRequest(
+                        path=upload_tmp_path,
+                        content=base64.b64encode(payload).decode("ascii"),
+                    )
+                )
+            )
+            if not write_response.success:
+                return UploadResponse(success=False, message=write_response.message, file_name=upload_name)
+
+            decode_command = Command(
+                command=(
+                    f"mkdir -p {shlex.quote(upload_parent)} && "
+                    f"base64 -d {shlex.quote(upload_tmp_path)} > {shlex.quote(target_path)} && "
+                    f"rm -f {shlex.quote(upload_tmp_path)}"
+                )
+            )
+            decode_response: CommandResponse = await self._ray_service.async_ray_get(
+                sandbox_actor.execute.remote(decode_command)
+            )
+            if decode_response.exit_code not in (None, 0):
+                return UploadResponse(
+                    success=False,
+                    message=decode_response.stderr or decode_response.stdout or "upload decode failed",
+                    file_name=upload_name,
+                )
+            return UploadResponse(success=True, message=f"Successfully uploaded file {upload_name} to {target_path}", file_name=upload_name)
         return await self._proxy_service.upload(file, target_path, sandbox_id)
 
     async def _is_expired(self, sandbox_id):
@@ -362,17 +440,21 @@ class SandboxManager(BaseManager):
         await self._redis_provider.json_set(timeout_sandbox_key(sandbox_id), "$", new_dict)
 
     def validate_sandbox_spec(self, runtime_config: RuntimeConfig, deployment_config: DeploymentConfig) -> None:
+        memory_str = getattr(deployment_config, "memory", None)
+        cpus = getattr(deployment_config, "cpus", None)
+        if memory_str is None or cpus is None:
+            return
         try:
-            memory = parse_size_to_bytes(deployment_config.memory)
+            memory = parse_size_to_bytes(memory_str)
             max_memory = parse_size_to_bytes(runtime_config.max_allowed_spec.memory)
-            if deployment_config.cpus > runtime_config.max_allowed_spec.cpus:
+            if cpus > runtime_config.max_allowed_spec.cpus:
                 raise BadRequestRockError(
-                    f"Requested CPUs {deployment_config.cpus} exceed the maximum allowed {runtime_config.max_allowed_spec.cpus}"
+                    f"Requested CPUs {cpus} exceed the maximum allowed {runtime_config.max_allowed_spec.cpus}"
                 )
             if memory > max_memory:
                 raise BadRequestRockError(
-                    f"Requested memory {deployment_config.memory} exceed the maximum allowed {runtime_config.max_allowed_spec.memory}"
+                    f"Requested memory {memory_str} exceed the maximum allowed {runtime_config.max_allowed_spec.memory}"
                 )
         except ValueError as e:
-            logger.warning(f"Invalid memory size: {deployment_config.memory}", exc_info=e)
-            raise BadRequestRockError(f"Invalid memory size: {self._config.memory}")
+            logger.warning(f"Invalid memory size: {memory_str}", exc_info=e)
+            raise BadRequestRockError(f"Invalid memory size: {memory_str}")

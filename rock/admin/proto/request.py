@@ -1,7 +1,7 @@
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from fastapi import Header
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from rock import env_vars
 from rock.actions import (
@@ -13,10 +13,19 @@ from rock.actions import (
     WriteFileRequest,
 )
 
-
 class SandboxStartRequest(BaseModel):
+    """Start a new sandbox with support for multiple deployment types.
+
+    When using discriminated union based on 'type' field:
+    - docker/ray: use the traditional docker/ray fields
+    - minisandbox/remote: use the full deployment configuration structure
+    """
+    type: str = "docker"
+    """Deployment type: 'docker', 'ray', 'minisandbox', 'remote'"""
+
+    # Common fields for all deployment types
     image: str = ""
-    """image"""
+    """image (for docker/ray types)"""
     image_os: str = "linux"
     """The operating system of the image (e.g., 'linux', 'windows')."""
     auto_clear_time_minutes: int = env_vars.ROCK_DEFAULT_AUTO_CLEAR_TIME_MINUTES
@@ -37,6 +46,13 @@ class SandboxStartRequest(BaseModel):
     """Password for Docker registry authentication. When both username and password are provided, docker login will be performed before pulling the image."""
     use_kata_runtime: bool = False
     """Whether to use kata container runtime (io.containerd.kata.v2) instead of --privileged mode."""
+
+    # Full deployment config for structured types (minisandbox, remote)
+    deployment_config: dict[str, Any] = Field(default_factory=dict)
+    """Full deployment configuration dictionary for structured deployment types.
+    When type is 'minisandbox' or 'remote', this will be parsed into the proper config class."""
+
+    model_config = ConfigDict(extra="allow")
 
 
 class SandboxCommand(Command):

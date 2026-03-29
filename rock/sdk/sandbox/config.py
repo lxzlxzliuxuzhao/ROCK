@@ -1,4 +1,5 @@
 import warnings
+from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -44,6 +45,14 @@ class SandboxConfig(BaseConfig):
     registry_password: str | None = None
     use_kata_runtime: bool = False
     sandbox_id: str | None = None
+
+    # For custom deployment types (minisandbox, remote)
+    type: str = "docker"
+    """Deployment type: 'docker', 'ray', 'minisandbox', 'remote'"""
+
+    deployment_config: dict[str, Any] = Field(default_factory=dict)
+    """Full deployment configuration for structured deployment types.
+    Only used when type is 'minisandbox' or 'remote'."""
 
 
 class SandboxGroupConfig(SandboxConfig):

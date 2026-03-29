@@ -61,6 +61,10 @@ if TYPE_CHECKING:
 
     ROCK_MODEL_SERVICE_INSTALL_CMD: str
 
+    # GEM Deployment
+    ROCK_GEM_DEPLOYMENT_TYPE: str = "docker"
+    ROCK_MINISANDBOX_ROOT_BASE: str = "/sandbox"
+
 
 environment_variables: dict[str, Callable[[], Any]] = {
     "ROCK_LOGGING_PATH": lambda: os.getenv("ROCK_LOGGING_PATH"),
@@ -103,15 +107,15 @@ environment_variables: dict[str, Callable[[], Any]] = {
     == "true",
     "ROCK_RTENV_PYTHON_V31114_INSTALL_CMD": lambda: os.getenv(
         "ROCK_RTENV_PYTHON_V31114_INSTALL_CMD",
-        "[ -f cpython31114.tar.gz ] && rm cpython31114.tar.gz; [ -d python ] && rm -rf python; wget -q -O cpython31114.tar.gz https://github.com/astral-sh/python-build-standalone/releases/download/20251120/cpython-3.11.14+20251120-x86_64-unknown-linux-gnu-install_only.tar.gz && tar -xzf cpython31114.tar.gz && mv python runtime-env",
+        "[ -f cpython31114.tar.gz ] && rm cpython31114.tar.gz; [ -d python ] && rm -rf python; wget -q -O cpython31114.tar.gz https://github.com/astral-sh/python-build-standalone/releases/download/20251120/cpython-3.11.14+20251120-x86_64-unknown-linux-gnu-install_only.tar.gz && tar --no-same-owner -xzf cpython31114.tar.gz && mv python runtime-env",
     ),
     "ROCK_RTENV_PYTHON_V31212_INSTALL_CMD": lambda: os.getenv(
         "ROCK_RTENV_PYTHON_V31212_INSTALL_CMD",
-        "[ -f cpython-31212.tar.gz ] && rm cpython-31212.tar.gz; [ -d python ] && rm -rf python; wget -q -O cpython-31212.tar.gz https://github.com/astral-sh/python-build-standalone/releases/download/20251217/cpython-3.12.12+20251217-x86_64-unknown-linux-gnu-install_only.tar.gz && tar -xzf cpython-31212.tar.gz && mv python runtime-env",
+        "[ -f cpython-31212.tar.gz ] && rm cpython-31212.tar.gz; [ -d python ] && rm -rf python; wget -q -O cpython-31212.tar.gz https://github.com/astral-sh/python-build-standalone/releases/download/20251217/cpython-3.12.12+20251217-x86_64-unknown-linux-gnu-install_only.tar.gz && tar --no-same-owner -xzf cpython-31212.tar.gz && mv python runtime-env",
     ),
     "ROCK_RTENV_NODE_V22180_INSTALL_CMD": lambda: os.getenv(
         "ROCK_RTENV_NODE_V22180_INSTALL_CMD",
-        "[ -f node.tar.xz ] && rm node.tar.xz; [ -d node ] && rm -rf node; wget -q -O node.tar.xz --tries=10 --waitretry=2 https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-x64.tar.xz && tar -xf node.tar.xz && mv node-v22.18.0-linux-x64 runtime-env",
+        "[ -f node.tar.xz ] && rm node.tar.xz; [ -d node ] && rm -rf node; wget -q -O node.tar.xz --tries=10 --waitretry=2 https://nodejs.org/dist/v22.18.0/node-v22.18.0-linux-x64.tar.xz && tar --no-same-owner -xf node.tar.xz && mv node-v22.18.0-linux-x64 runtime-env",
     ),
     "ROCK_AGENT_PRE_INIT_BASH_CMD_LIST": lambda: json.loads(os.getenv("ROCK_AGENT_PRE_INIT_BASH_CMD_LIST", "[]")),
     "ROCK_AGENT_IFLOW_CLI_INSTALL_CMD": lambda: os.getenv(
@@ -122,6 +126,8 @@ environment_variables: dict[str, Callable[[], Any]] = {
         "ROCK_MODEL_SERVICE_INSTALL_CMD",
         "pip install rl_rock[model-service]",
     ),
+    "ROCK_GEM_DEPLOYMENT_TYPE": lambda: os.getenv("ROCK_GEM_DEPLOYMENT_TYPE", "docker"),
+    "ROCK_MINISANDBOX_ROOT_BASE": lambda: os.getenv("ROCK_MINISANDBOX_ROOT_BASE", "/sandbox"),
     "ROCK_TIME_ZONE": lambda: os.getenv("ROCK_TIME_ZONE", "Asia/Shanghai"),
     "ROCK_DOCUUM_INSTALL_URL": lambda: os.getenv(
         "ROCK_DOCUUM_INSTALL_URL", "https://raw.githubusercontent.com/stepchowfun/docuum/main/install.sh"

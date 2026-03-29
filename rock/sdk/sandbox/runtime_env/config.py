@@ -24,3 +24,12 @@ class RuntimeEnvConfig(BaseModel):
 
     extra_symlink_executables: list[str] = Field(default_factory=list)
     """List of executable names to symlink. Empty list means no symlinks."""
+
+    cache_enabled: bool = Field(default=False)
+    """Whether to cache the initialized runtime workdir for later reuse."""
+
+    cache_root: str = Field(default="/tmp/rock-runtime-env-cache")
+    """Base directory for runtime environment caches inside the sandbox."""
+
+    force_rebuild: bool = Field(default=False)
+    """Whether to ignore an existing cache and rebuild the runtime workdir."""

@@ -3,6 +3,7 @@ import types
 import pytest
 from httpx import ReadTimeout
 
+from rock.actions import BashAction
 from rock.actions.sandbox.response import Observation
 from rock.common.constants import PID_PREFIX
 from rock.common.constants import PID_SUFFIX
@@ -242,3 +243,27 @@ async def test_arun_nohup_default_collects_output(monkeypatch):
     assert result.exit_code == 0
     assert result.output == "full-log"
     assert any(cmd.startswith("cat ") for cmd in executed_commands)
+
+
+@pytest.mark.asyncio
+async def test_wait_for_process_completion_treats_missing_pid_as_normal_exit(monkeypatch):
+    sandbox = Sandbox(SandboxConfig(image="mock-image"))
+    observed_actions: list[BashAction] = []
+
+    async def fake_run_in_session(self, action):
+        observed_actions.append(action)
+        return Observation(output="", exit_code=1, failure_reason="command exited with code 1")
+
+    sandbox.run_in_session = types.MethodType(fake_run_in_session, sandbox)  # type: ignore
+
+    success, message = await sandbox.wait_for_process_completion(
+        pid=12345,
+        session="bash-detached",
+        wait_timeout=5,
+        wait_interval=1,
+    )
+
+    assert success is True
+    assert "completed successfully" in message
+    assert len(observed_actions) == 1
+    assert observed_actions[0].check == "silent"

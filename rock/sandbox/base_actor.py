@@ -12,7 +12,7 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
 from rock import env_vars
 from rock.deployments.abstract import AbstractDeployment
-from rock.deployments.config import DeploymentConfig, DockerDeploymentConfig
+from rock.deployments.config import DeploymentConfig
 from rock.deployments.docker import DockerDeployment
 from rock.logger import init_logger
 from rock.utils import get_uniagent_endpoint
@@ -48,8 +48,9 @@ class BaseActor:
         self._config = config
         self._deployment = deployment
         self._gauges: dict[str, _Gauge] = {}
-        if isinstance(config, DockerDeploymentConfig) and config.auto_clear_time:
-            self._auto_clear_time_in_minutes = config.auto_clear_time
+        auto_clear_time = getattr(config, "auto_clear_time", None)
+        if auto_clear_time:
+            self._auto_clear_time_in_minutes = auto_clear_time
         self._created_time = time.monotonic()
         self._stop_time = datetime.datetime.now() + datetime.timedelta(minutes=self._auto_clear_time_in_minutes)
         # Initialize the user and environment info - can be overridden by subclasses

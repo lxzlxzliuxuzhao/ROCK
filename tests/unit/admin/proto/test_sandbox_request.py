@@ -7,7 +7,8 @@ are correctly propagated through the full chain:
 """
 
 from rock.admin.proto.request import SandboxStartRequest
-from rock.deployments.config import DockerDeploymentConfig
+from rock.admin.entrypoints.sandbox_api import deployment_config_from_request
+from rock.deployments.config import DockerDeploymentConfig, MiniSandboxDeploymentConfig
 from rock.sdk.sandbox.config import SandboxConfig
 
 
@@ -113,3 +114,38 @@ def test_sdk_config_image_os_survives_full_chain():
     # DockerDeploymentConfig is built from the request
     docker_config = DockerDeploymentConfig.from_request(start_request)
     assert docker_config.image_os == "windows"
+
+
+def test_minisandbox_request_propagates_shared_fields_to_structured_config():
+    """Structured deployment types must retain shared sandbox resource fields."""
+    request = SandboxStartRequest(
+        type="minisandbox",
+        image="python:3.11",
+        image_os="linux",
+        auto_clear_time_minutes=5,
+        memory="8g",
+        cpus=2.0,
+        sandbox_id="mini-sandbox-001",
+        deployment_config={
+            "root_base": "/tmp/rock_minisandbox",
+            "data_type": "custom",
+            "cmd_list": ["echo ready"],
+        },
+        startup_timeout=180,
+    )
+
+    config = deployment_config_from_request(request)
+
+    assert isinstance(config, MiniSandboxDeploymentConfig)
+    assert config.container_name == "mini-sandbox-001"
+    assert config.image == "python:3.11"
+    assert config.image_os == "linux"
+    assert config.memory == "8g"
+    assert config.cpus == 2.0
+    assert config.auto_clear_time_minutes == 5
+    assert config.root_base == "/tmp/rock_minisandbox"
+    assert config.git_base_path == "/tmp/rock_minisandbox/git"
+    assert config.shared_venv == "/tmp/rock_minisandbox/shared_venv"
+    assert config.data_type == "custom"
+    assert config.cmd_list == ["echo ready"]
+    assert config.startup_timeout == 180

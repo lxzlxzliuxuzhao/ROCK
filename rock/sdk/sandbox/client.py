@@ -165,6 +165,7 @@ class Sandbox(AbstractSandbox):
         url = f"{self._url}/start_async"
         headers = self._build_headers()
         data = {
+            "type": self.config.type,
             "image": self.config.image,
             "image_os": self.config.image_os,
             "auto_clear_time": self.config.auto_clear_seconds / 60,
@@ -177,6 +178,7 @@ class Sandbox(AbstractSandbox):
             "use_kata_runtime": self.config.use_kata_runtime,
             "limit_cpus": self.config.limit_cpus,
             "sandbox_id": self.config.sandbox_id,
+            "deployment_config": self.config.deployment_config,
         }
         try:
             response = await HttpUtils.post(url, headers, data)
@@ -638,10 +640,13 @@ class Sandbox(AbstractSandbox):
         while time.perf_counter() < end_time:
             try:
                 # Check if process still exists
-                await asyncio.wait_for(
-                    self.run_in_session(BashAction(session=session, command=check_alive_cmd)),
+                observation = await asyncio.wait_for(
+                    self.run_in_session(BashAction(session=session, command=check_alive_cmd, check="silent")),
                     timeout=check_alive_timeout,
                 )
+                if observation.exit_code not in (None, 0):
+                    elapsed = time.perf_counter() - start_time
+                    return True, f"Process completed successfully in {elapsed:.1f}s"
 
                 # Process still exists, reset failure count
                 consecutive_failures = 0

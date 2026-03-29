@@ -29,11 +29,21 @@ from rock.deployments.abstract import AbstractDeployment
 from rock.deployments.config import DeploymentConfig
 from rock.deployments.constants import Status
 from rock.deployments.docker import DockerDeployment
-from rock.deployments.status import ServiceStatus
+from rock.deployments.status import PhaseStatus, ServiceStatus
 from rock.logger import init_logger
 from rock.sandbox.gem_actor import GemActor
 
 logger = init_logger(__name__)
+
+_RUNTIME_PENDING_MESSAGES = {"", "Runtime not started", "Runtime not initialized"}
+
+
+def _service_status_from_runtime_health(alive_response: IsAliveResponse) -> ServiceStatus:
+    message = alive_response.message or ("runtime is running" if alive_response.is_alive else "runtime pending")
+    if alive_response.is_alive:
+        return ServiceStatus(phases={"runtime": PhaseStatus(status=Status.RUNNING, message=message)})
+    phase_status = Status.WAITING if message in _RUNTIME_PENDING_MESSAGES else Status.FAILED
+    return ServiceStatus(phases={"runtime": PhaseStatus(status=phase_status, message=message)})
 
 
 @ray.remote(scheduling_strategy="SPREAD")
@@ -136,7 +146,8 @@ class SandboxActor(GemActor):
         try:
             await self._deployment.stop()
             logger.info("deployment stopped")
-            self._clean_container_background_process.kill()
+            if isinstance(self._deployment, DockerDeployment) and self._clean_container_background_process is not None:
+                self._clean_container_background_process.kill()
             logger.info("actor stopped")
         except Exception as e:
             logger.error(f"Error occurred while stopping container: {e}", exc_info=True)
@@ -218,16 +229,20 @@ class SandboxActor(GemActor):
     async def host_name(self) -> str | None:
         if isinstance(self._deployment, DockerDeployment):
             return self._deployment.pod_name
-        return None
+        return self._host_name
 
     async def get_status(self) -> ServiceStatus:
         if isinstance(self._deployment, DockerDeployment):
             return self._deployment.get_status()
         else:
-            status = ServiceStatus()
-            status.update_status("image_pull", Status.FAILED, "not supported on current deployment")
-            status.update_status("docker_run", Status.FAILED, "not supported on current deployment")
-            return status
+            try:
+                alive_response = await self._deployment.is_alive()
+            except Exception as e:
+                logger.error(f"failed to build non-docker status: {e}", exc_info=True)
+                return ServiceStatus(
+                    phases={"runtime": PhaseStatus(status=Status.FAILED, message=str(e) or "runtime status failed")}
+                )
+            return _service_status_from_runtime_health(alive_response)
 
     async def host_ip(self) -> str | None:
         try:
@@ -248,31 +263,23 @@ class SandboxActor(GemActor):
         self._namespace = namespace
 
     async def user_id(self) -> str | None:
-        if isinstance(self._deployment, DockerDeployment):
-            return self._user_id
-        return None
+        return self._user_id
 
     async def experiment_id(self) -> str | None:
-        if isinstance(self._deployment, DockerDeployment):
-            return self._experiment_id
-        return None
+        return self._experiment_id
 
     async def namespace(self) -> str | None:
-        if isinstance(self._deployment, DockerDeployment):
-            return self._namespace
-        return None
+        return self._namespace
 
     async def sandbox_info(self) -> SandboxInfo:
-        if isinstance(self._deployment, DockerDeployment):
-            return {
-                "host_ip": await self.host_ip(),
-                "host_name": await self.host_name(),
-                "image": self._config.image,
-                "user_id": await self.user_id(),
-                "experiment_id": await self.experiment_id(),
-                "sandbox_id": self._config.container_name,
-                "namespace": await self.namespace(),
-                "cpus": self._config.cpus,
-                "memory": self._config.memory,
-            }
-        return {}
+        return {
+            "host_ip": await self.host_ip(),
+            "host_name": await self.host_name(),
+            "image": getattr(self._config, "image", ""),
+            "user_id": await self.user_id(),
+            "experiment_id": await self.experiment_id(),
+            "sandbox_id": getattr(self._config, "container_name", None),
+            "namespace": await self.namespace(),
+            "cpus": getattr(self._config, "cpus", None),
+            "memory": getattr(self._config, "memory", None),
+        }

@@ -63,6 +63,7 @@ class IFlowCliConfig(RockAgentConfig):
     runtime_env_config: NodeRuntimeEnvConfig = Field(
         default_factory=lambda: NodeRuntimeEnvConfig(
             npm_registry="https://registry.npmmirror.com",
+            cache_enabled=True,
         )
     )
     """OVERRIDE: Node runtime environment configuration with npm registry."""
@@ -137,7 +138,24 @@ class IFlowCli(RockAgent):
 
     @with_time_logging("Installing iflow-cli package")
     async def _install_iflow_cli_package(self):
-        iflow_cli_install_cmd = f"mkdir -p {self.config.agent_installed_dir} && cd {self.config.agent_installed_dir} && {self.config.iflow_cli_install_cmd}"
+        runtime_bin_dir = self.runtime_env.bin_dir
+        install_cmd = self.config.iflow_cli_install_cmd.strip()
+
+        if install_cmd == "npm":
+            install_cmd = shlex.quote(f"{runtime_bin_dir}/npm")
+        elif install_cmd.startswith("npm "):
+            install_cmd = f"{shlex.quote(f'{runtime_bin_dir}/npm')}{install_cmd[3:]}"
+        elif install_cmd == "npx":
+            install_cmd = shlex.quote(f"{runtime_bin_dir}/npx")
+        elif install_cmd.startswith("npx "):
+            install_cmd = f"{shlex.quote(f'{runtime_bin_dir}/npx')}{install_cmd[3:]}"
+
+        iflow_cli_install_cmd = (
+            f"mkdir -p {self.config.agent_installed_dir} && "
+            f"cd {self.config.agent_installed_dir} && "
+            f"export PATH={shlex.quote(runtime_bin_dir)}:$PATH && "
+            f"{install_cmd}"
+        )
 
         # Use node runtime env to run install cmd (wrap is currently bash -c, but uses node_env session)
         await self.runtime_env.run(
